@@ -1791,7 +1791,7 @@ function RecordForm({ mode, initial, defaultDate, favorites, onToggleFavorite, c
                         finalExercise && (React.createElement("button", { onClick: () => onToggleFavorite(finalExercise), className: "rn-icon-btn accent", style: { display: "flex", alignItems: "center", gap: 4, fontSize: 12 } },
                             React.createElement(Icon, { size: 13 }, favorites.includes(finalExercise) ? "★" : "☆"),
                             "\u304A\u6C17\u306B\u5165\u308A"))),
-                    isOther ? (React.createElement("input", { value: customExercise, onChange: (e) => setCustomExercise(e.target.value), placeholder: "\u7A2E\u76EE\u540D\u3092\u5165\u529B", className: "rn-field-input" })) : (React.createElement("select", { value: exercise, onChange: (e) => setExercise(e.target.value), className: "rn-field-input" }, exerciseOptions.map((ex) => React.createElement("option", { key: ex, value: ex }, ex)))),
+                    isOther ? (React.createElement("input", { value: customExercise, onChange: (e) => setCustomExercise(e.target.value), placeholder: "\u7A2E\u76EE\u540D\u3092\u5165\u529B", className: "rn-field-input" })) : (React.createElement("select", { value: exercise, onChange: (e) => setExercise(e.target.value), className: "rn-field-input" }, exerciseOptions.map((ex) => { const l = lastRecordFor(ex); return React.createElement("option", { key: ex, value: ex }, l ? `${ex}  前回(${formatDateShort(l.date)}): ${l.weight != null && l.weight !== "" ? l.weight + "kg・" : ""}${l.sets}セット` : ex); }))),
                     last && (React.createElement("p", { className: "rn-faint", style: { fontSize: 12, marginTop: 6 } },
                         "\u524D\u56DE(",
                         formatDateShort(last.date),
