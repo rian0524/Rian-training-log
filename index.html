@@ -495,19 +495,23 @@ function App() {
     const resList = useMemo(() => Object.keys(docs).filter((k) => k[0] === "r").map((k) => { const [, d, hh] = k.split("_"); return { k, d, h: parseFloat(hh), ...docs[k] }; }).sort((a, b) => (a.k < b.k ? -1 : 1)), [docs]);
     const mutate = async (fn) => { try { await fn(); } catch (e) { setSaveError(true); } await reloadRes(); };
     const memberOf = (id) => (members || []).find((x) => x.id === id);
-    const setTickets = (id, n, note) => persistMembers(members.map((m) => {
-        if (m.id !== id) return m;
-        const nn = Math.max(0, n), old = m.tickets || 0;
-        if (nn === old && m.tickets !== undefined) return m;
-        return { ...m, tickets: nn, tlog: [{ d: ymd(new Date()), v: nn - old, note: note || "調整" }, ...(m.tlog || [])].slice(0, 20) };
-    }));
-    const setTrial = (id, n, note) => persistMembers(members.map((m) => {
-        if (m.id !== id) return m;
-        const nn = Math.max(0, n), old = m.trial || 0;
-        if (nn === old) return m;
-        return { ...m, trial: nn, tlog: [{ d: ymd(new Date()), v: nn - old, note: "体験:" + (note || "調整") }, ...(m.tlog || [])].slice(0, 20) };
-    }));
-    // 他のジムの会員さんが来た場合は、その会員さんの所属ジムのデータを直接書き換える
+    const setTickets = (id, n, note) => {
+        const m0 = members.find((m) => m.id === id);
+        if (!m0) return;
+        const nn = Math.max(0, n), old = m0.tickets || 0;
+        if (nn === old && m0.tickets !== undefined) return;
+        persistMembers(members.map((m) => (m.id === id ? { ...m, tickets: nn } : m)));
+        logAdd(GYM.id, id, [{ v: nn - old, note: note || "調整" }]);
+    };
+    const setTrial = (id, n, note) => {
+        const m0 = members.find((m) => m.id === id);
+        if (!m0) return;
+        const nn = Math.max(0, n), old = m0.trial || 0;
+        if (nn === old) return;
+        persistMembers(members.map((m) => (m.id === id ? { ...m, trial: nn } : m)));
+        logAdd(GYM.id, id, [{ v: nn - old, note: "体験:" + (note || "調整") }]);
+    };
+    // 他のジムの会員さんが来た場合は、その会員さんの所属ジムのデータを直接書き換える(所属ジムのIDを返す)
     const adjustRemote = async (mid, fn) => {
         for (const gy of GYMS) {
             if (gy.id === GYM.id) continue;
@@ -518,34 +522,70 @@ function App() {
             list[i] = fn(list[i]);
             await storage.set("rian:members", JSON.stringify(list), gy.id);
             await storage.set(`rian:mem:${mid}`, memPub(list[i]), gy.id);
-            return true;
+            return gy.id;
         }
-        return false;
+        return null;
     };
+    const homeOf = async (mid) => {
+        if (memberOf(mid)) return GYM.id;
+        for (const gy of GYMS) {
+            if (gy.id === GYM.id) continue;
+            const got = await storage.get("rian:members", gy.id);
+            if (got && JSON.parse(got.value).some((x) => x.id === mid)) return gy.id;
+        }
+        return null;
+    };
+    const slotLabel = (r) => `${formatDateJP(r.d)} ${fmtH(r.h)}・${(trainers.find((x) => x.id === r.t) || {}).name || ""}`;
     const changeStatus = async (r, st) => {
         const mem = memberOf(r.m);
-        let want = 0;
+        let want = 0, declined = false;
         if (st === "done") want = 1;
-        else if (st === "noshow" && confirm("当日キャンセルとして、残りチケットを1枚減らしますか?")) want = 1;
+        else if (st === "noshow") { if (confirm("当日キャンセルとして、残りチケットを1枚減らしますか?")) want = 1; else declined = true; }
         setSheet(null);
         const back = st === "booked" ? (r.cut || 0) : 0;
-        const why = st === "done" ? "受講済み" : "当日キャンセル";
+        const label = slotLabel(r), why = st === "done" ? "受講済み" : "当日キャンセル";
         const calc = (m) => {
             let cut = want, useTrial = false;
             if (cut) { if ((m.trial || 0) > 0) useTrial = true; else if (m.tickets !== undefined) cut = Math.min(cut, m.tickets); else cut = 0; }
-            const lg = (v, note) => [{ d: ymd(new Date()), v, note }, ...(m.tlog || [])].slice(0, 20);
             let m2 = m;
-            if (useTrial) m2 = { ...m, trial: m.trial - 1, tlog: lg(-1, "体験:" + why) };
-            else if (back && r.ctr) m2 = { ...m, trial: (m.trial || 0) + 1, tlog: lg(1, "体験:予約中に戻す") };
-            else if (m.tickets !== undefined && (cut || back)) m2 = { ...m, tickets: m.tickets - cut + back, tlog: lg(back - cut, cut ? why : "予約中に戻す") };
+            if (useTrial) m2 = { ...m, trial: m.trial - 1 };
+            else if (back && r.ctr) m2 = { ...m, trial: (m.trial || 0) + 1 };
+            else if (m.tickets !== undefined && (cut || back)) m2 = { ...m, tickets: m.tickets - cut + back };
             return { m2, cut, useTrial };
         };
-        let res = { cut: 0, useTrial: false };
+        let res = { cut: 0, useTrial: false }, home = GYM.id;
         if (mem) { res = calc(mem); if (res.m2 !== mem) persistMembers(members.map((x) => (x.id === mem.id ? res.m2 : x))); }
-        else { try { await adjustRemote(r.m, (m) => { res = calc(m); return res.m2; }); } catch (e) { setSaveError(true); } }
+        else { try { const hg = await adjustRemote(r.m, (m) => { res = calc(m); return res.m2; }); if (hg) home = hg; } catch (e) { setSaveError(true); } }
+        let v = 0, note;
+        if (st === "booked") { v = back; note = `${r.ctr ? "体験:" : ""}予約中に戻す(${label})`; }
+        else if (res.cut) { v = -res.cut; note = `${res.useTrial ? "体験:" : ""}${why}で${res.cut}枚消費(${label})`; }
+        else note = st === "done" ? `受講済み(消費なし:${label})` : declined ? `当日キャンセル(消費なし:${label})` : `当日キャンセル(${label})`;
+        logAdd(home, r.m, [{ v, note }]);
         mutate(() => resPut(r.k, { m: r.m, n: r.n, t: r.t, mn: r.mn, nt: r.nt, ln: r.ln, st: st === "booked" ? undefined : st, cut: st === "booked" ? 0 : res.cut, ctr: st !== "booked" && res.useTrial ? 1 : undefined }));
     };
-    const cancelResv = (r) => { if (confirm("この予約を取り消しますか?")) { mutate(() => resDel(r.k)); setSheet(null); } };
+    // やむを得ない事情などで、当日キャンセルで減らした分を返す
+    const refund = async (r) => {
+        const reason = prompt("返却の理由を入力してください(例:体調不良のため、電車の遅延のため)", "");
+        if (reason === null) return;
+        setSheet(null);
+        const amount = r.cut || 0;
+        if (!amount) return;
+        const apply = (m) => (r.ctr ? { ...m, trial: (m.trial || 0) + amount } : { ...m, tickets: (m.tickets || 0) + amount });
+        const mem = memberOf(r.m);
+        let home = GYM.id;
+        if (mem) persistMembers(members.map((x) => (x.id === mem.id ? apply(x) : x)));
+        else { try { const hg = await adjustRemote(r.m, apply); if (hg) home = hg; } catch (e) { setSaveError(true); } }
+        logAdd(home, r.m, [{ v: amount, note: `${r.ctr ? "体験:" : ""}返却:${reason.trim() || "理由の記入なし"}(${slotLabel(r)})` }]);
+        mutate(() => resPut(r.k, { m: r.m, n: r.n, t: r.t, mn: r.mn, nt: r.nt, ln: r.ln, st: r.st, cut: 0, ctr: r.ctr }));
+    };
+    const pairN = (r) => [`r_${r.d}_${tmTok(r.h)}_${r.t}`, `r_${r.d}_${tmTok(r.h)}_${r.t}_2`].filter((k) => docs[k] && docs[k].mn === "pair70").length;
+    const cancelResv = async (r) => {
+        if (!confirm("この予約を取り消しますか?")) return;
+        setSheet(null);
+        mutate(() => resDel(r.k));
+        const hg = await homeOf(r.m);
+        if (hg) logAdd(hg, r.m, [{ v: 0, note: `トレーナーが予約を取消(${slotLabel(r)})` }]);
+    };
     const goRecord = async (r, kind) => {
         const id = r.m;
         if (!memberOf(id)) {
@@ -580,14 +620,15 @@ function App() {
                 if (skip) alert(`${hrs.length}コマをブロックしました。${skip}コマは、すでに予約・ブロックがあるため入れていません。`);
                 return;
             }
-            const mem = memberOf(mid); let ok = 0, skip = 0;
+            const mem = memberOf(mid); let ok = 0, skip = 0; const ents = [];
             for (let i = 0; i < weeks; i++) {
                 const d = new Date(date + "T00:00:00"); d.setDate(d.getDate() + 7 * i);
                 const ds = ymd(d);
                 const len = MENU_LEN[mn] || 1;
-                if (busyAt(docs, ds, hr, len, t)) { skip++; continue; }
-                (await resPut(`r_${ds}_${tmTok(hr)}_${t}`, { m: mid, n: mem.name, t, mn, ln: len * 60 }, true)) ? ok++ : skip++;
+                if (busyAt(docs, ds, hr, len, t, undefined, mn === "pair70")) { skip++; continue; }
+                if (await resPut(`r_${ds}_${tmTok(hr)}_${t}`, { m: mid, n: mem.name, t, mn, ln: len * 60 }, true)) { ok++; ents.push({ v: 0, note: `トレーナーが代理で予約(${formatDateJP(ds)} ${fmtH(hr)}・${(trainers.find((x) => x.id === t) || {}).name || ""}・${MENUS[mn] || ""})` }); } else skip++;
             }
+            if (ents.length) logAdd(GYM.id, mid, ents);
             if (skip) alert(`${ok}件を予約しました。${skip}件は、すでに予約・ブロックがあるため入れていません。`);
         });
     };
@@ -622,8 +663,8 @@ function App() {
         !selectedMember && appView === "home" && h("div", { style: { maxWidth: 640, margin: "0 auto" }, className: "rn-pad" }, h(HomeView, { list: resList, onOpen: setSheet })),
         !selectedMember && appView === "cal" && h("div", { style: { maxWidth: 760, margin: "0 auto", padding: "16px 8px 100px" } }, h(CalView, { docs, list: resList, trainers, fixed, onFixed: () => setShowFixed(true), onOpen: setSheet, onSlot, onUnblock, onRange: extendWin, onBulk: () => setBulk(true), onTrainers: () => setShowTr(true) })),
         !selectedMember && ["home", "cal", "members"].includes(appView) && h(BottomNav, { view: appView, setView: setAppView }),
-        sheet && h(ResvSheet, { r: sheet, member: memberOf(sheet.m), onClose: () => setSheet(null), onRecord: (kind) => goRecord(sheet, kind), onStatus: (st) => changeStatus(sheet, st), onCancel: () => cancelResv(sheet), onTickets: (n) => setTickets(sheet.m, n) }),
-        create && h(CreateSheet, { date: create.date, hour: create.h, members, trainers, onClose: () => setCreate(null), onSave: createResv }),
+        sheet && h(ResvSheet, { r: sheet, member: memberOf(sheet.m), onClose: () => setSheet(null), onRecord: (kind) => goRecord(sheet, kind), onStatus: (st) => changeStatus(sheet, st), onCancel: () => cancelResv(sheet), onRefund: () => refund(sheet), onPartner: sheet.mn === "pair70" && pairN(sheet) < 2 ? () => { setSheet(null); setCreate({ date: sheet.d, h: sheet.h, pair: true, t: sheet.t }); } : null, onTickets: (n) => setTickets(sheet.m, n) }),
+        create && h(CreateSheet, { date: create.date, hour: create.h, pair: create.pair, trainerId: create.t, members, trainers, onClose: () => setCreate(null), onSave: createResv }),
         bulk && h(BulkSheet, { docs, members, trainers, onClose: () => setBulk(false), onSave: bulkBlock }),
         showFixed && h(FixedSheet, { trainers, rules: fixed, onClose: () => setShowFixed(false), onSave: saveFixed }),
         showTr && h(TrainerSheet, { trainers, mails, onMail: saveMail, onClose: () => setShowTr(false), onSave: saveTrainers }),
@@ -720,7 +761,7 @@ function App() {
             copyState && (React.createElement(CopyDayForm, { sourceDate: copyState.date, sourceItems: copyState.items, onCancel: () => setCopyState(null), onSave: copyDayRecords })),
             React.createElement("button", { onClick: () => setFormState({ mode: "add", keepDate: dayFilter || undefined }), className: "rn-fab", "aria-label": "\u8A18\u9332\u3092\u8FFD\u52A0" },
                 React.createElement(Icon, { size: 26 }, "\uFF0B")),
-            formState && (React.createElement(RecordForm, { mode: formState.mode, initial: formState.record, defaultDate: formState.keepDate, favorites: favorites, onToggleFavorite: toggleFavorite, customExercises: customExercises, lastRecordFor: (exercise) => {
+            formState && (React.createElement(RecordForm, { mode: formState.mode, initial: formState.record, defaultDate: formState.keepDate, favorites: favorites, onToggleFavorite: toggleFavorite, customExercises: customExercises, maxRepsFor: (ex) => { let mx = 0; memberRecords.filter((r) => r.exercise === ex).forEach((r) => { (r.setDetails || []).forEach((sd) => { const n = Number(sd.reps); if (n > mx) mx = n; }); const n = Number(r.reps); if (n > mx) mx = n; }); return mx || ""; }, lastRecordFor: (exercise) => {
                     const past = memberRecords.filter((r) => r.exercise === exercise).sort((a, b) => (a.date === b.date ? 0 : a.date < b.date ? 1 : -1));
                     return past[0] || null;
                 }, onCancel: () => closeForm(setFormState), onSave: (...a) => { setFromView(null); return saveRecord(...a); } })))),
@@ -765,9 +806,9 @@ const stOf = (r) => r.st || "booked";
 // ---- 予約データ:1日=1ドキュメントにまとめて保存(読み取り回数を少なくする) ----
 const DOCS_ROOT = `projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents`;
 const DAYS = (gid) => `https://firestore.googleapis.com/v1/${DOCS_ROOT}/${gid}Days`;
-const itemKeyOf = (key) => { const p = key.split("_"); return p[0] === "d" ? "d" : `${p[0]}_${p[2]}${p[3] ? "_" + p[3] : ""}`; };
+const itemKeyOf = (key) => { const p = key.split("_"); return p[0] === "d" ? "d" : `${p[0]}_${p.slice(2).join("_")}`; };
 const dateOfKey = (key) => key.split("_")[1];
-const flatKey = (ds, ik) => { const p = ik.split("_"); return p[0] === "d" ? `d_${ds}` : `${p[0]}_${ds}_${p[1]}${p[2] ? "_" + p[2] : ""}`; };
+const flatKey = (ds, ik) => { const p = ik.split("_"); return p[0] === "d" ? `d_${ds}` : `${p[0]}_${ds}_${p.slice(1).join("_")}`; };
 const dayStr = (off) => ymd(new Date(Date.now() + off * 864e5));
 async function resLoad(gid = GYM.id, from = dayStr(-30), to = dayStr(120)) {
     const coll = `${gid}Days`, ref = (d) => ({ referenceValue: `${DOCS_ROOT}/${coll}/${d}` });
@@ -812,7 +853,9 @@ function clash(items, ik, obj) {
         if (q[0] !== "r" && q[0] !== "b") return false;
         if (!(t === "store" || q[2] === undefined || q[2] === "store" || q[2] === t)) return false;
         const s2 = parseFloat(q[1]), l2 = lenOf(items[k]);
-        return s < s2 + l2 && s2 < s + l;
+        if (!(s < s2 + l2 && s2 < s + l)) return false;
+        if (obj.mn === "pair70" && q[0] === "r" && q[2] === t && items[k].mn === "pair70" && s2 === s && l2 === l) return false;
+        return true;
     });
 }
 // 作れた件数を返す。onNew=true のときは、先に入っている枠・重なる枠は作らない
@@ -821,7 +864,7 @@ async function resPutMany(entries, onlyNew, gid = GYM.id) {
     entries.forEach((e) => { const d = dateOfKey(e.key); (by[d] = by[d] || []).push(e); });
     const counts = await Promise.all(Object.keys(by).map((ds) => dayRMW(gid, ds, (items) => {
         let n = 0;
-        by[ds].forEach((e) => { const ik = itemKeyOf(e.key); if (onlyNew && (ik in items || clash(items, ik, e.obj))) return; items[ik] = e.obj; n++; });
+        by[ds].forEach((e) => { let ik = itemKeyOf(e.key); if (onlyNew && e.obj.mn === "pair70" && ik in items && items[ik].mn === "pair70" && !(ik + "_2" in items)) ik += "_2"; if (onlyNew && (ik in items || clash(items, ik, e.obj))) return; items[ik] = e.obj; n++; });
         return { items, changed: n > 0, result: n };
     }).catch(() => 0)));
     return counts.reduce((a, b) => a + b, 0);
@@ -834,6 +877,23 @@ async function resDelMany(keys, gid = GYM.id) {
         by[ds].forEach((k) => { const ik = itemKeyOf(k); if (ik in items) { delete items[ik]; changed = true; } });
         return { items, changed, result: 0 };
     })));
+}
+// ---- チケットの履歴:増減に関わる出来事を、会員さんごとに追記していく ----
+async function logAdd(gid, mid, entries) {
+    try {
+        const url = `https://firestore.googleapis.com/v1/${DOCS_ROOT}/rianData/${encodeURIComponent(gkFor(gid, `rian:tlog:${mid}`))}`;
+        const now = Date.now(), add = entries.map((e, i) => ({ ts: now + i, d: ymd(new Date(now)), ...e }));
+        for (let a = 0; a < 5; a++) {
+            const r = await fetch(url);
+            let list = [], pre = "?currentDocument.exists=false";
+            if (r.ok) { const j = await r.json(); try { list = JSON.parse(j.fields.value.stringValue); } catch (e) { } pre = `?currentDocument.updateTime=${encodeURIComponent(j.updateTime)}`; }
+            else if (r.status !== 404) return;
+            list = [...add.slice().reverse(), ...list].slice(0, 400);
+            const w = await fetch(url + pre, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ fields: { value: { stringValue: JSON.stringify(list) } } }) });
+            if (w.ok) return;
+            await new Promise((res) => setTimeout(res, 150 + Math.random() * 250));
+        }
+    } catch (e) { }
 }
 const resPut = async (id, obj, onlyNew, gid) => (await resPutMany([{ key: id, obj }], onlyNew, gid)) === 1;
 const resDel = (id, gid) => resDelMany([id], gid);
@@ -941,10 +1001,10 @@ function CalView({ docs, list, trainers, fixed, onFixed, onOpen, onSlot, onUnblo
             })),
         h("p", { className: "rn-faint", style: { fontSize: 12, marginTop: 8 } }, "空いている枠をタップで予約、ブロックの帯をタップで解除できます。日曜は定休日です。"));
 }
-function CreateSheet({ date, hour, members, trainers, onClose, onSave }) {
+function CreateSheet({ date, hour, members, trainers, pair, trainerId, onClose, onSave }) {
     const [tab, setTab] = useState("resv");
-    const [mid, setMid] = useState(members[0] ? members[0].id : ""), [weeks, setWeeks] = useState(1), [t, setT] = useState(trainers[0].id);
-    const [from, setFrom] = useState(Math.floor(hour)), [to, setTo] = useState(Math.min(Math.floor(hour) + 1, 24)), [mn, setMn] = useState("p50");
+    const [mid, setMid] = useState(members[0] ? members[0].id : ""), [weeks, setWeeks] = useState(1), [t, setT] = useState(trainerId || trainers[0].id);
+    const [from, setFrom] = useState(Math.floor(hour)), [to, setTo] = useState(Math.min(Math.floor(hour) + 1, 24)), [mn, setMn] = useState(pair ? "pair70" : "p50");
     const [title, setTitle] = useState("ブロック"), [color, setColor] = useState(BCOL[0]);
     const lab = (x) => h("label", { className: "rn-muted", style: { fontSize: 12, display: "block", margin: "16px 0 6px" } }, x);
     const opts = (a, b) => Array.from({ length: b - a + 1 }, (_, i) => a + i).map((n) => h("option", { key: n, value: n }, n + ":00"));
@@ -1092,7 +1152,7 @@ function TrainerSheet({ trainers, mails, onMail, onClose, onSave }) {
             h("div", { style: { display: "flex", gap: 10, margin: "14px 0", flexWrap: "wrap" } }, PAL.map((p) => h("button", { key: p, onClick: () => setC(p), style: { width: 34, height: 34, borderRadius: 999, background: p, border: c === p ? "3px solid var(--rn-text)" : "3px solid transparent", cursor: "pointer" } }))),
             h("button", { className: "rn-btn-primary", onClick: add }, "追加する")));
 }
-function ResvSheet({ r, member, onClose, onRecord, onStatus, onCancel, onTickets }) {
+function ResvSheet({ r, member, onClose, onRecord, onStatus, onCancel, onTickets, onRefund, onPartner }) {
     const st = stOf(r);
     const btn = (label, fn, cls) => h("button", { className: cls || "rn-btn-outline", style: { marginTop: 10 }, onClick: fn }, label);
     return h("div", { className: "rn-modal-backdrop", style: { alignItems: "flex-end" }, onClick: onClose },
@@ -1107,7 +1167,8 @@ function ResvSheet({ r, member, onClose, onRecord, onStatus, onCancel, onTickets
             !member && h("p", { className: "rn-faint", style: { fontSize: 13, lineHeight: 1.7, margin: "14px 0 0" } }, "他のジムに所属する会員さんです。記録とチケットは、所属ジム側に保存・反映されます。"),
             btn("トレーニング記録", () => onRecord("training")),
             btn("体組成記録", () => onRecord("body")),
-            ...(st === "booked" ? [btn("受講済みにする", () => onStatus("done"), "rn-btn-primary"), btn("当日キャンセルにする", () => onStatus("noshow"))] : [btn("予約中に戻す", () => onStatus("booked"))]),
+            ...(onPartner ? [btn("この枠にペアの相手を追加", onPartner)] : []),
+            ...(st === "booked" ? [btn("受講済みにする", () => onStatus("done"), "rn-btn-primary"), btn("当日キャンセルにする", () => onStatus("noshow"))] : [...(st === "noshow" && (r.cut || 0) > 0 ? [btn("チケットを返却する(やむを得ない事情)", onRefund)] : []), btn("予約中に戻す", () => onStatus("booked"))]),
             st === "booked" && h("button", { className: "rv-link", onClick: onCancel }, "この予約を取り消す")));
 }
 function FixedSheet({ trainers, rules, onClose, onSave }) {
@@ -1153,18 +1214,23 @@ function BottomNav({ view, setView }) {
 }
 // その枠が、そのトレーナーに対して埋まっているか(t="*"は誰かが入っていれば埋まり)
 let FIXED = []; // 固定ブロック(毎週くり返す)。管理アプリが読み込んだ内容を入れる
-function busyAt(docs, ds, s, len, t, rules) {
+function busyAt(docs, ds, s, len, t, rules, pair) {
     const wd = new Date(ds + "T00:00:00").getDay();
     if (wd === 0 || `d_${ds}` in docs) return true;
     if (s < 9 || s + len > 24) return true;
     if (t !== "*" && (rules || FIXED).some((r) => r.t === t && r.days.includes(wd) && s < r.to && s + len > r.from)) return true;
-    return Object.keys(docs).some((k) => {
+    let partners = 0;
+    const clashes = Object.keys(docs).some((k) => {
         const q = k.split("_");
         if ((q[0] !== "r" && q[0] !== "b") || q[1] !== ds) return false;
         if (!(t === "*" || !q[3] || q[3] === "store" || q[3] === t)) return false;
         const s2 = parseFloat(q[2]), l2 = lenOf(docs[k]);
-        return s < s2 + l2 && s2 < s + len;
+        if (!(s < s2 + l2 && s2 < s + len)) return false;
+        // ペアトレーニングは、同じ開始時間・同じトレーナーなら、2人まで同じ枠に入れる
+        if (pair && q[0] === "r" && q[3] === t && docs[k].mn === "pair70" && s2 === s && l2 === len) { partners++; return false; }
+        return true;
     });
+    return clashes || partners >= 2;
 }
 function busyFor(docs, ds, hr, t, rules) { return busyAt(docs, ds, hr, 1, t, rules); }
 const menuCard = (ic, title, sub, fn) => h("button", { onClick: fn, className: "rn-row", style: { display: "flex", alignItems: "center", gap: 16, padding: "24px 20px", textAlign: "left", border: "1px solid var(--rn-border)", cursor: "pointer" } },
@@ -1178,7 +1244,16 @@ function TicketView({ member, trainers, onBack, onChange, onTrial, onPerm }) {
     const perm = (on, label, fn, key) => h("button", { key, onClick: fn, style: { padding: "10px 14px", borderRadius: 8, border: on ? "1px solid #2f54eb" : "1px solid var(--rn-border)", background: on ? "#2f54eb" : "var(--rn-card)", color: on ? "#fff" : "var(--rn-text)", font: "inherit", fontSize: 14, cursor: "pointer" } }, label);
     const toggleMenu = (k) => { const nx = menusOn.includes(k) ? menusOn.filter((x) => x !== k) : [...menusOn, k]; if (!nx.length) return; onPerm({ menus: nx.length === allM.length ? null : nx }); };
     const toggleTr = (gid, list, on, id) => { const nx = on.includes(id) ? on.filter((x) => x !== id) : [...on, id]; onPerm({ okTr: { ...(member.okTr || {}), [gid]: list.every((x) => nx.includes(x.id)) ? null : nx } }); };
-    const cur = member.tickets, log = member.tlog || [];
+    const cur = member.tickets;
+    const [logs, setLogs] = useState(null);
+    useEffect(() => {
+        let off = false;
+        const load = async () => { try { const r = await storage.get(`rian:tlog:${member.id}`); if (!off) setLogs(r ? JSON.parse(r.value) : []); } catch (e) { if (!off) setLogs([]); } };
+        load(); const tm = setTimeout(load, 1500);
+        return () => { off = true; clearTimeout(tm); };
+    }, [member.id, member.tickets, member.trial]);
+    const sk = (x) => x.ts || new Date(x.d + "T00:00:00").getTime();
+    const log = [...(logs || []), ...(member.tlog || [])].sort((a, b) => sk(b) - sk(a)).slice(0, 150);
     const chip = (v) => h("button", { key: v, onClick: () => setN(v), style: { padding: "8px 14px", borderRadius: 8, border: n === v ? "1px solid #2f54eb" : "1px solid var(--rn-border)", background: n === v ? "#2f54eb" : "var(--rn-card)", color: n === v ? "#fff" : "var(--rn-text)", font: "inherit", cursor: "pointer" } }, v + "枚");
     return h("div", { style: { maxWidth: 640, margin: "0 auto" }, className: "rn-pad" },
         h("div", { style: { display: "flex", alignItems: "center", gap: 12, marginBottom: 24 } },
@@ -1211,7 +1286,7 @@ function TicketView({ member, trainers, onBack, onChange, onTrial, onPerm }) {
         h("p", { className: "rn-faint", style: { fontSize: 12, lineHeight: 1.7, marginTop: 8 } }, "会員さんのアプリには、ここで選んだメニューとトレーナーだけが表示されます。ジムのトレーナーをすべてオフにすると、その会員さんは、そのジムでは予約できません。メニューは、最低1つ選んでおく必要があります。"),
         h("h2", { className: "rv-h" }, "履歴"),
         log.length ? log.map((x, i) => h("div", { key: i, className: "rn-row", style: { display: "flex", gap: 12, alignItems: "center", padding: "12px 16px", marginBottom: 6, fontSize: 14 } },
-            h("span", { className: "rn-muted", style: { minWidth: 78 } }, x.d.slice(5).replace("-", "/")), h("b", { style: { minWidth: 36, color: x.v > 0 ? "#16a34a" : "#c0392b" } }, (x.v > 0 ? "+" : "") + x.v), h("span", { style: { flex: 1 } }, x.note))) : h("p", { className: "rn-faint", style: { fontWeight: 300 } }, "まだ履歴がありません。"));
+            h("span", { className: "rn-muted", style: { minWidth: 92, fontSize: 13 } }, x.d.slice(5).replace("-", "/") + (x.ts ? " " + new Date(x.ts).toTimeString().slice(0, 5) : "")), h("b", { style: { minWidth: 36, color: x.v > 0 ? "#16a34a" : x.v < 0 ? "#c0392b" : "var(--rn-faint)" } }, x.v === 0 ? "±0" : (x.v > 0 ? "+" : "") + x.v), h("span", { style: { flex: 1, fontSize: 14, lineHeight: 1.5 } }, x.note))) : h("p", { className: "rn-faint", style: { fontWeight: 300 } }, "まだ履歴がありません。"));
 }
 function Modal({ title, onClose, children }) {
     return (React.createElement("div", { className: "rn-modal-backdrop", onClick: onClose },
@@ -1673,7 +1748,7 @@ function NoteField({ mode, setMode, note, setNote, noteImage, setNoteImage }) {
                     React.createElement("button", { onClick: clearCanvas, className: "rn-icon-btn danger", style: { fontSize: 12 } }, "\u6D88\u53BB"))));
 }
 
-function RecordForm({ mode, initial, defaultDate, favorites, onToggleFavorite, customExercises, lastRecordFor, onCancel, onSave }) {
+function RecordForm({ mode, initial, defaultDate, favorites, onToggleFavorite, customExercises, lastRecordFor, maxRepsFor, onCancel, onSave }) {
     const isEdit = mode === "edit";
     const [date, setDate] = useState((initial === null || initial === void 0 ? void 0 : initial.date) || defaultDate || todayStr());
     const [part, setPart] = useState(initial ? partOfExercise(initial.exercise, customExercises) : PART_ORDER[0]);
@@ -1821,7 +1896,7 @@ function RecordForm({ mode, initial, defaultDate, favorites, onToggleFavorite, c
                                     React.createElement("input", { type: "number", inputMode: "decimal", value: s.weight, onChange: (e) => updateSetField(idx, "weight", e.target.value), placeholder: ((_b = (_a = last === null || last === void 0 ? void 0 : last.setDetails) === null || _a === void 0 ? void 0 : _a[idx]) === null || _b === void 0 ? void 0 : _b.weight) || (last === null || last === void 0 ? void 0 : last.weight) || "", className: "rn-field-input", style: { padding: "4px 0" } })),
                                 React.createElement("div", null,
                                     React.createElement("label", { className: "rn-faint", style: { fontSize: 10, display: "block", marginBottom: 2 } }, "\u56DE\u6570"),
-                                    React.createElement("input", { type: "number", inputMode: "numeric", value: s.reps, onChange: (e) => updateSetField(idx, "reps", e.target.value), className: "rn-field-input", style: { padding: "4px 0" } })),
+                                    React.createElement("input", { type: "number", inputMode: "numeric", value: s.reps, onChange: (e) => updateSetField(idx, "reps", e.target.value), placeholder: finalExercise ? String(maxRepsFor(finalExercise) || "") : "", className: "rn-field-input", style: { padding: "4px 0" } })),
                                 React.createElement("div", null,
                                     React.createElement("label", { className: "rn-faint", style: { fontSize: 10, display: "block", marginBottom: 2 } }, "\u88DC\u52A9\u56DE\u6570"),
                                     React.createElement("select", { value: s.assist, onChange: (e) => updateSetField(idx, "assist", e.target.value), className: "rn-field-input", style: { padding: "4px 0" } },
