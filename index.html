@@ -511,6 +511,14 @@ function App() {
         persistMembers(members.map((m) => (m.id === id ? { ...m, trial: nn } : m)));
         logAdd(GYM.id, id, [{ v: nn - old, note: "体験:" + (note || "調整") }]);
     };
+    const setRental = (id, n, note) => {
+        const m0 = members.find((m) => m.id === id);
+        if (!m0) return;
+        const nn = Math.max(0, n), old = m0.rental || 0;
+        if (nn === old) return;
+        persistMembers(members.map((m) => (m.id === id ? { ...m, rental: nn } : m)));
+        logAdd(GYM.id, id, [{ v: nn - old, note: "レンタル:" + (note || "調整") }]);
+    };
     // 他のジムの会員さんが来た場合は、その会員さんの所属ジムのデータを直接書き換える(所属ジムのIDを返す)
     const adjustRemote = async (mid, fn) => {
         for (const gy of GYMS) {
@@ -535,7 +543,7 @@ function App() {
         }
         return null;
     };
-    const slotLabel = (r) => `${formatDateJP(r.d)} ${fmtH(r.h)}・${(trainers.find((x) => x.id === r.t) || {}).name || ""}`;
+    const slotLabel = (r) => `${formatDateJP(r.d)} ${fmtH(r.h)}・${r.t === "rental" ? "レンタル" : (trainers.find((x) => x.id === r.t) || {}).name || ""}`;
     const changeStatus = async (r, st) => {
         const mem = memberOf(r.m);
         let want = 0, declined = false;
@@ -543,8 +551,10 @@ function App() {
         else if (st === "noshow") { if (confirm("当日キャンセルとして、残りチケットを1枚減らしますか?")) want = 1; else declined = true; }
         setSheet(null);
         const back = st === "booked" ? (r.cut || 0) : 0;
-        const label = slotLabel(r), why = st === "done" ? "受講済み" : "当日キャンセル";
+        const isRent = r.mn === "rental60", pre = isRent ? "レンタル:" : "";
+        const label = slotLabel(r), why = st === "done" ? (isRent ? "利用済み" : "受講済み") : "当日キャンセル";
         const calc = (m) => {
+            if (isRent) { let c = want; if (c) c = Math.min(c, m.rental || 0); return { m2: c || back ? { ...m, rental: (m.rental || 0) - c + back } : m, cut: c, useTrial: false }; }
             let cut = want, useTrial = false;
             if (cut) { if ((m.trial || 0) > 0) useTrial = true; else if (m.tickets !== undefined) cut = Math.min(cut, m.tickets); else cut = 0; }
             let m2 = m;
@@ -557,9 +567,9 @@ function App() {
         if (mem) { res = calc(mem); if (res.m2 !== mem) persistMembers(members.map((x) => (x.id === mem.id ? res.m2 : x))); }
         else { try { const hg = await adjustRemote(r.m, (m) => { res = calc(m); return res.m2; }); if (hg) home = hg; } catch (e) { setSaveError(true); } }
         let v = 0, note;
-        if (st === "booked") { v = back; note = `${r.ctr ? "体験:" : ""}予約中に戻す(${label})`; }
-        else if (res.cut) { v = -res.cut; note = `${res.useTrial ? "体験:" : ""}${why}で${res.cut}枚消費(${label})`; }
-        else note = st === "done" ? `受講済み(消費なし:${label})` : declined ? `当日キャンセル(消費なし:${label})` : `当日キャンセル(${label})`;
+        if (st === "booked") { v = back; note = `${pre}${r.ctr ? "体験:" : ""}予約中に戻す(${label})`; }
+        else if (res.cut) { v = -res.cut; note = `${pre}${res.useTrial ? "体験:" : ""}${why}で${res.cut}枚消費(${label})`; }
+        else note = pre + (st === "done" ? `${why}(消費なし:${label})` : declined ? `当日キャンセル(消費なし:${label})` : `当日キャンセル(${label})`);
         logAdd(home, r.m, [{ v, note }]);
         mutate(() => resPut(r.k, { m: r.m, n: r.n, t: r.t, mn: r.mn, nt: r.nt, ln: r.ln, st: st === "booked" ? undefined : st, cut: st === "booked" ? 0 : res.cut, ctr: st !== "booked" && res.useTrial ? 1 : undefined }));
     };
@@ -570,12 +580,12 @@ function App() {
         setSheet(null);
         const amount = r.cut || 0;
         if (!amount) return;
-        const apply = (m) => (r.ctr ? { ...m, trial: (m.trial || 0) + amount } : { ...m, tickets: (m.tickets || 0) + amount });
+        const apply = (m) => (r.mn === "rental60" ? { ...m, rental: (m.rental || 0) + amount } : r.ctr ? { ...m, trial: (m.trial || 0) + amount } : { ...m, tickets: (m.tickets || 0) + amount });
         const mem = memberOf(r.m);
         let home = GYM.id;
         if (mem) persistMembers(members.map((x) => (x.id === mem.id ? apply(x) : x)));
         else { try { const hg = await adjustRemote(r.m, apply); if (hg) home = hg; } catch (e) { setSaveError(true); } }
-        logAdd(home, r.m, [{ v: amount, note: `${r.ctr ? "体験:" : ""}返却:${reason.trim() || "理由の記入なし"}(${slotLabel(r)})` }]);
+        logAdd(home, r.m, [{ v: amount, note: `${r.mn === "rental60" ? "レンタル:" : ""}${r.ctr ? "体験:" : ""}返却:${reason.trim() || "理由の記入なし"}(${slotLabel(r)})` }]);
         mutate(() => resPut(r.k, { m: r.m, n: r.n, t: r.t, mn: r.mn, nt: r.nt, ln: r.ln, st: r.st, cut: 0, ctr: r.ctr }));
     };
     const pairN = (r) => [`r_${r.d}_${tmTok(r.h)}_${r.t}`, `r_${r.d}_${tmTok(r.h)}_${r.t}_2`].filter((k) => docs[k] && docs[k].mn === "pair70").length;
@@ -626,10 +636,10 @@ function App() {
                 const ds = ymd(d);
                 const len = MENU_LEN[mn] || 1;
                 if (busyAt(docs, ds, hr, len, t, undefined, mn === "pair70")) { skip++; continue; }
-                if (await resPut(`r_${ds}_${tmTok(hr)}_${t}`, { m: mid, n: mem.name, t, mn, ln: len * 60 }, true)) { ok++; ents.push({ v: 0, note: `トレーナーが代理で予約(${formatDateJP(ds)} ${fmtH(hr)}・${(trainers.find((x) => x.id === t) || {}).name || ""}・${MENUS[mn] || ""})` }); } else skip++;
+                if (await resPut(`r_${ds}_${tmTok(hr)}_${t}`, { m: mid, n: mem.name, t, mn, ln: len * 60 }, true)) { ok++; ents.push({ v: 0, note: `トレーナーが代理で予約(${formatDateJP(ds)} ${fmtH(hr)}・${t === "rental" ? "レンタル" : (trainers.find((x) => x.id === t) || {}).name || ""}・${MENUS[mn] || ""})` }); } else skip++;
             }
             if (ents.length) logAdd(GYM.id, mid, ents);
-            if (skip) alert(`${ok}件を予約しました。${skip}件は、すでに予約・ブロックがあるため入れていません。`);
+            if (skip) alert(`${ok}件を予約しました。${skip}件は、すでに予約・ブロックがあるか、営業時間外のため入れていません。`);
         });
     };
     const onUnblock = (keys) => { if (confirm(`このブロック(${keys.length}コマぶん)を解除しますか?`)) mutate(() => resDelMany(keys)); };
@@ -765,7 +775,7 @@ function App() {
                     const past = memberRecords.filter((r) => r.exercise === exercise).sort((a, b) => (a.date === b.date ? 0 : a.date < b.date ? 1 : -1));
                     return past[0] || null;
                 }, onCancel: () => closeForm(setFormState), onSave: (...a) => { setFromView(null); return saveRecord(...a); } })))),
-        selectedMember && memberSection === "tickets" && h(TicketView, { member: selectedMember, trainers, onPerm: (patch) => persistMembers(members.map((m) => (m.id === selectedMember.id ? { ...m, ...patch } : m))), onBack: () => setMemberSection(null), onChange: (n, note) => setTickets(selectedMember.id, n, note), onTrial: (n, note) => setTrial(selectedMember.id, n, note) }),
+        selectedMember && memberSection === "tickets" && h(TicketView, { member: selectedMember, trainers, onPerm: (patch) => persistMembers(members.map((m) => (m.id === selectedMember.id ? { ...m, ...patch } : m))), onBack: () => setMemberSection(null), onChange: (n, note) => setTickets(selectedMember.id, n, note), onTrial: (n, note) => setTrial(selectedMember.id, n, note), onRental: (n, note) => setRental(selectedMember.id, n, note) }),
         selectedMember && memberSection === "body" && (React.createElement("div", { style: { maxWidth: 640, margin: "0 auto" }, className: "rn-pad" },
             React.createElement("div", { style: { display: "flex", alignItems: "center", gap: 12, marginBottom: 24 } },
                 React.createElement("button", { onClick: () => setMemberSection(null), className: "rn-icon-btn-lg", "aria-label": "\u623B\u308B" },
@@ -798,8 +808,8 @@ const ymd = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate(
 const slotDate = (date, hr) => { const d = new Date(`${date}T00:00:00`); d.setMinutes(Math.round(hr * 60)); return d; };
 const tmTok = (x) => `${pad(Math.floor(x))}${x % 1 ? ".5" : ""}`; // 20.5 -> "20.5"
 const fmtH = (x) => `${Math.floor(x)}:${x % 1 ? "30" : "00"}`;
-const MENU_LEN = { p50: 1, pair70: 1.5 }; // 予約が押さえる長さ(時間)
-const MENUS = { p50: "50分パーソナル", pair70: "70分ペアトレーニング" };
+const MENU_LEN = { p50: 1, pair70: 1.5, rental60: 1.5 }; // 予約が押さえる長さ(時間)
+const MENUS = { p50: "50分パーソナル", pair70: "70分ペアトレーニング", rental60: "レンタル60分" };
 const lenOf = (v) => ((v && v.ln) || 60) / 60;
 const ST = { booked: "予約", done: "受講済み", noshow: "当日キャンセル" };
 const stOf = (r) => r.st || "booked";
@@ -847,13 +857,15 @@ function clash(items, ik, obj) {
     if ("d" in items) return true;
     const [p, tm, t] = ik.split("_");
     if (p === "d") return false;
-    const s = parseFloat(tm), l = lenOf(obj);
+    const s = parseFloat(tm), l = lenOf(obj), rent = t === "rental";
     return Object.keys(items).some((k) => {
         const q = k.split("_");
         if (q[0] !== "r" && q[0] !== "b") return false;
-        if (!(t === "store" || q[2] === undefined || q[2] === "store" || q[2] === t)) return false;
         const s2 = parseFloat(q[1]), l2 = lenOf(items[k]);
         if (!(s < s2 + l2 && s2 < s + l)) return false;
+        if (rent) return q[0] === "r" || q[2] === undefined || q[2] === "store";
+        if (q[2] === "rental") return true;
+        if (!(t === "store" || q[2] === undefined || q[2] === "store" || q[2] === t)) return false;
         if (obj.mn === "pair70" && q[0] === "r" && q[2] === t && items[k].mn === "pair70" && s2 === s && l2 === l) return false;
         return true;
     });
@@ -914,7 +926,7 @@ async function migrateOld() {
     return true;
 }
 const memPub = (m) => { const { tlog, ...r } = m; return JSON.stringify(r); };
-function StTag({ r }) { return h("span", { className: "rv-tag " + stOf(r) }, ST[stOf(r)]); }
+function StTag({ r }) { return h("span", { className: "rv-tag " + stOf(r) }, r.mn === "rental60" && stOf(r) === "done" ? "利用済み" : ST[stOf(r)]); }
 function ResvRow({ r, onOpen, withDate }) {
     return h("button", { className: "rn-row rv-row", onClick: () => onOpen(r) },
         h("span", { className: "rv-time" }, (withDate ? formatDateShort(r.d) + " " : "") + fmtH(r.h)),
@@ -980,7 +992,7 @@ function CalView({ docs, list, trainers, fixed, onFixed, onOpen, onSlot, onUnblo
     };
     const tile = (ds, it, lane, n) => {
         const pos = { position: "absolute", top: (it.s - 9) * RH + 1, height: (it.e - it.s) * RH - 2, left: `${lane * 100 / n}%`, width: `${100 / n}%`, boxSizing: "border-box", overflow: "hidden", borderRadius: 4, padding: "3px 2px", font: "inherit", fontSize: 10, lineHeight: 1.25, textAlign: "left", cursor: "pointer" };
-        if (it.kind === "r") return h("button", { key: it.k, onClick: () => onOpen({ k: it.k, d: ds, h: it.s, m: it.m, n: it.n, t: it.t, st: it.st, cut: it.cut, ctr: it.ctr, mn: it.mn, nt: it.nt, ln: it.ln }), style: { ...pos, background: col(it.t || it.tk), color: "#fff", fontWeight: 700, border: "1px solid rgba(255,255,255,.5)", opacity: stOf(it) === "booked" ? 1 : 0.55 } }, (stOf(it) === "done" ? "✓" : stOf(it) === "noshow" ? "✕" : "") + (it.n || "会員") + (it.mn === "pair70" ? "(ペア)" : ""));
+        if (it.kind === "r") return h("button", { key: it.k, onClick: () => onOpen({ k: it.k, d: ds, h: it.s, m: it.m, n: it.n, t: it.t, st: it.st, cut: it.cut, ctr: it.ctr, mn: it.mn, nt: it.nt, ln: it.ln }), style: { ...pos, background: it.tk === "rental" ? "#8a7f72" : col(it.t || it.tk), color: "#fff", fontWeight: 700, border: "1px solid rgba(255,255,255,.5)", opacity: stOf(it) === "booked" ? 1 : 0.55 } }, (stOf(it) === "done" ? "✓" : stOf(it) === "noshow" ? "✕" : "") + (it.mn === "rental60" ? "レンタル " : "") + (it.n || "会員") + (it.mn === "pair70" ? "(ペア)" : ""));
         const c = it.c || "#bdbdbd", bc = it.tk === "store" ? "#666" : col(it.tk);
         return h("button", { key: it.fixed ? "f" + it.fixed + ds : it.keys[0], onClick: () => (it.fixed ? onFixed() : onUnblock(it.keys)), style: { ...pos, background: `repeating-linear-gradient(45deg,${c},${c} 5px,${c}bb 5px,${c}bb 10px)`, border: `2px solid ${bc}`, color: "#222" } }, it.ti || "ブロック");
     };
@@ -989,7 +1001,7 @@ function CalView({ docs, list, trainers, fixed, onFixed, onOpen, onSlot, onUnblo
             h("button", { style: btn, onClick: () => moveW(-1) }, "‹"), h("button", { style: btn, onClick: goToday }, "今日"), h("button", { style: btn, onClick: () => moveW(1) }, "›"),
             h("b", { style: { fontWeight: 500, fontSize: 15, margin: "0 auto 0 6px" } }, `${fmt(days[0])}〜${fmt(days[6])}`),
             h("button", { style: btn, onClick: onFixed }, "固定"), h("button", { style: btn, onClick: onBulk }, "一括作成")),
-        h("div", { style: { display: "flex", gap: 12, flexWrap: "wrap", marginBottom: 8, fontSize: 12 } }, trainers.map((x) => h("span", { key: x.id, style: { display: "flex", alignItems: "center", gap: 4 } }, h("i", { style: { width: 10, height: 10, borderRadius: 3, background: x.color, display: "inline-block" } }), x.name))),
+        h("div", { style: { display: "flex", gap: 12, flexWrap: "wrap", marginBottom: 8, fontSize: 12 } }, trainers.map((x) => h("span", { key: x.id, style: { display: "flex", alignItems: "center", gap: 4 } }, h("i", { style: { width: 10, height: 10, borderRadius: 3, background: x.color, display: "inline-block" } }), x.name)), GYM.id === "rian" && h("span", { key: "rental", style: { display: "flex", alignItems: "center", gap: 4 } }, h("i", { style: { width: 10, height: 10, borderRadius: 3, background: "#8a7f72", display: "inline-block" } }), "レンタル")),
         h("div", { style: { display: "grid", gridTemplateColumns: "34px repeat(7,1fr)", border: "1px solid var(--rn-border)", borderRadius: 6, overflow: "hidden", background: "var(--rn-card)" } },
             h("div", null), days.map((d, i) => h("div", { key: i, style: { textAlign: "center", fontSize: 11, fontWeight: 700, padding: "6px 0", borderLeft: "1px solid var(--rn-border)", color: i === 0 ? "#c0392b" : i === 6 ? "#2563eb" : "var(--rn-text)", background: ymd(d) === today ? "rgba(217,165,102,.25)" : "transparent" } }, d.getDate(), h("br"), "(" + "日月火水木金土"[i] + ")")),
             h("div", { style: { position: "relative", height: hrs.length * RH } }, hrs.map((hr) => h("div", { key: hr, style: { position: "absolute", top: (hr - 9) * RH, left: 0, right: 2, textAlign: "right", fontSize: 10, color: "var(--rn-soft)", paddingTop: 2 } }, hr + ":00"))),
@@ -1009,7 +1021,7 @@ function CreateSheet({ date, hour, members, trainers, pair, trainerId, onClose, 
     const lab = (x) => h("label", { className: "rn-muted", style: { fontSize: 12, display: "block", margin: "16px 0 6px" } }, x);
     const opts = (a, b) => Array.from({ length: b - a + 1 }, (_, i) => a + i).map((n) => h("option", { key: n, value: n }, n + ":00"));
     const save = () => {
-        if (tab === "resv") return onSave({ type: "resv", mid, weeks, t, mn });
+        if (tab === "resv") return onSave({ type: "resv", mid, weeks, t: mn === "rental60" ? "rental" : t, mn });
         if (to <= from) return alert("終わりの時間は、はじめの時間より後にしてください。");
         onSave({ type: tab, t, from, to, title, color });
     };
@@ -1020,12 +1032,12 @@ function CreateSheet({ date, hour, members, trainers, pair, trainerId, onClose, 
                 h("button", { onClick: onClose, className: "rn-icon-btn-lg" }, h(Icon, { size: 24 }, "✕"))),
             h("div", { style: { display: "flex", background: "var(--rn-card)", borderRadius: 10, padding: 5, gap: 4 } },
                 [["resv", "予約"], ["block", "スタッフのブロック"], ["store", "店舗のブロック"]].map(([k, l]) => h("button", { key: k, onClick: () => setTab(k), style: { flex: 1, padding: "10px 4px", border: "none", borderRadius: 8, background: tab === k ? "var(--rn-page)" : "transparent", color: "var(--rn-text)", font: "inherit", fontSize: 13, fontWeight: tab === k ? 700 : 400, cursor: "pointer" } }, l))),
-            tab !== "store" && h("div", null, lab("担当トレーナー"), h("select", { className: "rn-select", value: t, onChange: (e) => setT(e.target.value) }, trainers.map((x) => h("option", { key: x.id, value: x.id }, x.name)))),
+            tab !== "store" && !(tab === "resv" && mn === "rental60") && h("div", null, lab("担当トレーナー"), h("select", { className: "rn-select", value: t, onChange: (e) => setT(e.target.value) }, trainers.map((x) => h("option", { key: x.id, value: x.id }, x.name)))),
             tab === "resv" ? (members.length === 0 ? h("p", { className: "rn-faint" }, "予約を入れるには、先に「会員」タブから会員さんを追加してください。") : h("div", null,
                 lab("会員さん"),
                 h("select", { className: "rn-select", value: mid, onChange: (e) => setMid(e.target.value) }, members.map((x) => h("option", { key: x.id, value: x.id }, x.name))),
                 lab("メニュー"),
-                h("select", { className: "rn-select", value: mn, onChange: (e) => setMn(e.target.value) }, h("option", { value: "p50" }, "50分パーソナル(60分の枠)"), h("option", { value: "pair70" }, "70分ペアトレーニング(90分の枠)")),
+                h("select", { className: "rn-select", value: mn, onChange: (e) => setMn(e.target.value) }, h("option", { value: "p50" }, "50分パーソナル(60分の枠)"), h("option", { value: "pair70" }, "70分ペアトレーニング(90分の枠)"), GYM.id === "rian" && h("option", { value: "rental60" }, "レンタル60分(90分の枠・貸切)")),
                 lab("くり返し(同じ曜日・同じ時間)"),
                 h("select", { className: "rn-select", value: weeks, onChange: (e) => setWeeks(+e.target.value) }, [1, 2, 3, 4, 6, 8, 12, 16, 24].map((n) => h("option", { key: n, value: n }, n === 1 ? "1回のみ" : `毎週 ${n}回`))),
                 h("button", { className: "rn-btn-primary", style: { marginTop: 20 }, onClick: save }, "予約を入れる")))
@@ -1147,13 +1159,16 @@ function TrainerSheet({ trainers, mails, onMail, onClose, onSave }) {
             trainers.map((x) => h("div", { key: "m" + x.id, style: { display: "flex", alignItems: "center", gap: 10, marginBottom: 8 } },
                 h("span", { style: { minWidth: 72, fontSize: 14 } }, x.name),
                 h("input", { type: "email", defaultValue: mails[x.id] || "", placeholder: "example@gmail.com", onBlur: (e) => onMail(x.id, e.target.value.trim()), className: "rn-field-input", style: { flex: 1 } }))),
+            GYM.id === "rian" && h("div", { key: "mrental", style: { display: "flex", alignItems: "center", gap: 10, marginBottom: 8 } },
+                h("span", { style: { minWidth: 72, fontSize: 14 } }, "レンタル"),
+                h("input", { type: "email", defaultValue: mails.rental || "", placeholder: "レンタルの通知先", onBlur: (e) => onMail("rental", e.target.value.trim()), className: "rn-field-input", style: { flex: 1 } })),
             h("label", { className: "rn-muted", style: { fontSize: 12, display: "block", margin: "16px 0 6px" } }, "トレーナーを追加"),
             h("input", { value: name, onChange: (e) => setName(e.target.value), placeholder: "名前", className: "rn-field-input" }),
             h("div", { style: { display: "flex", gap: 10, margin: "14px 0", flexWrap: "wrap" } }, PAL.map((p) => h("button", { key: p, onClick: () => setC(p), style: { width: 34, height: 34, borderRadius: 999, background: p, border: c === p ? "3px solid var(--rn-text)" : "3px solid transparent", cursor: "pointer" } }))),
             h("button", { className: "rn-btn-primary", onClick: add }, "追加する")));
 }
 function ResvSheet({ r, member, onClose, onRecord, onStatus, onCancel, onTickets, onRefund, onPartner }) {
-    const st = stOf(r);
+    const st = stOf(r), rent = r.mn === "rental60";
     const btn = (label, fn, cls) => h("button", { className: cls || "rn-btn-outline", style: { marginTop: 10 }, onClick: fn }, label);
     return h("div", { className: "rn-modal-backdrop", style: { alignItems: "flex-end" }, onClick: onClose },
         h("div", { className: "rn-modal-panel", style: { borderRadius: "4px 4px 0 0" }, onClick: (e) => e.stopPropagation() },
@@ -1162,13 +1177,12 @@ function ResvSheet({ r, member, onClose, onRecord, onStatus, onCancel, onTickets
                 h("button", { onClick: onClose, className: "rn-icon-btn-lg" }, h(Icon, { size: 24 }, "✕"))),
             h("p", { className: "rn-soft", style: { margin: "0 0 8px" } }, `${formatDateJP(r.d)} ${fmtH(r.h)}〜${fmtH(r.h + lenOf(r))}`),
             h(StTag, { r }),
-            (r.mn || r.nt) && h("div", { className: "rn-muted", style: { fontSize: 13, lineHeight: 1.7, margin: "10px 0 0", whiteSpace: "pre-wrap" } }, (r.mn ? "メニュー:" + ({ p50: "50分パーソナル", pair70: "70分ペアトレーニング" }[r.mn] || "") : "") + (r.mn && r.nt ? "\n" : "") + (r.nt ? "備考:" + r.nt : "")),
-            member && h("div", { className: "rn-row", style: { display: "flex", alignItems: "center", justifyContent: "space-between", padding: "10px 16px", margin: "16px 0 6px" } }, h("span", { className: "rn-muted" }, "残りチケット"), h("b", null, (member.trial || 0) > 0 ? `体験チケット ${member.trial}枚` : member.tickets === undefined ? "未設定" : member.tickets + "枚")),
+            (r.mn || r.nt) && h("div", { className: "rn-muted", style: { fontSize: 13, lineHeight: 1.7, margin: "10px 0 0", whiteSpace: "pre-wrap" } }, (r.mn ? "メニュー:" + (MENUS[r.mn] || "") : "") + (r.mn && r.nt ? "\n" : "") + (r.nt ? "備考:" + r.nt : "")),
+            member && h("div", { className: "rn-row", style: { display: "flex", alignItems: "center", justifyContent: "space-between", padding: "10px 16px", margin: "16px 0 6px" } }, h("span", { className: "rn-muted" }, rent ? "レンタルチケット" : "残りチケット"), h("b", null, rent ? (member.rental || 0) + "枚" : (member.trial || 0) > 0 ? `体験チケット ${member.trial}枚` : member.tickets === undefined ? "未設定" : member.tickets + "枚")),
             !member && h("p", { className: "rn-faint", style: { fontSize: 13, lineHeight: 1.7, margin: "14px 0 0" } }, "他のジムに所属する会員さんです。記録とチケットは、所属ジム側に保存・反映されます。"),
-            btn("トレーニング記録", () => onRecord("training")),
-            btn("体組成記録", () => onRecord("body")),
+            ...(rent ? [] : [btn("トレーニング記録", () => onRecord("training")), btn("体組成記録", () => onRecord("body"))]),
             ...(onPartner ? [btn("この枠にペアの相手を追加", onPartner)] : []),
-            ...(st === "booked" ? [btn("受講済みにする", () => onStatus("done"), "rn-btn-primary"), btn("当日キャンセルにする", () => onStatus("noshow"))] : [...(st === "noshow" && (r.cut || 0) > 0 ? [btn("チケットを返却する(やむを得ない事情)", onRefund)] : []), btn("予約中に戻す", () => onStatus("booked"))]),
+            ...(st === "booked" ? [btn(rent ? "利用済みにする" : "受講済みにする", () => onStatus("done"), "rn-btn-primary"), btn("当日キャンセルにする", () => onStatus("noshow"))] : [...(st === "noshow" && (r.cut || 0) > 0 ? [btn("チケットを返却する(やむを得ない事情)", onRefund)] : []), btn("予約中に戻す", () => onStatus("booked"))]),
             st === "booked" && h("button", { className: "rv-link", onClick: onCancel }, "この予約を取り消す")));
 }
 function FixedSheet({ trainers, rules, onClose, onSave }) {
@@ -1216,17 +1230,19 @@ function BottomNav({ view, setView }) {
 let FIXED = []; // 固定ブロック(毎週くり返す)。管理アプリが読み込んだ内容を入れる
 function busyAt(docs, ds, s, len, t, rules, pair) {
     const wd = new Date(ds + "T00:00:00").getDay();
-    if (wd === 0 || `d_${ds}` in docs) return true;
-    if (s < 9 || s + len > 24) return true;
-    if (t !== "*" && (rules || FIXED).some((r) => r.t === t && r.days.includes(wd) && s < r.to && s + len > r.from)) return true;
+    if (`d_${ds}` in docs) return true;
+    const rent = t === "rental"; // レンタルジム(貸切)。月〜金の9:00〜19:00、90分の枠が全部この中に入ること
+    if (rent ? (wd < 1 || wd > 5 || s < 9 || s + len > 19) : (wd === 0 || s < 9 || s + len > 24)) return true;
+    if (!rent && t !== "*" && (rules || FIXED).some((r) => r.t === t && r.days.includes(wd) && s < r.to && s + len > r.from)) return true;
     let partners = 0;
     const clashes = Object.keys(docs).some((k) => {
         const q = k.split("_");
         if ((q[0] !== "r" && q[0] !== "b") || q[1] !== ds) return false;
-        if (!(t === "*" || !q[3] || q[3] === "store" || q[3] === t)) return false;
         const s2 = parseFloat(q[2]), l2 = lenOf(docs[k]);
         if (!(s < s2 + l2 && s2 < s + len)) return false;
-        // ペアトレーニングは、同じ開始時間・同じトレーナーなら、2人まで同じ枠に入れる
+        if (rent) return q[0] === "r" || !q[3] || q[3] === "store"; // 貸切: どのパーソナルとも重ならない。店舗のブロックは効く。スタッフのブロックは無視
+        if (q[3] === "rental") return true; // レンタルが入っている間は、全員パーソナル不可
+        if (!(t === "*" || !q[3] || q[3] === "store" || q[3] === t)) return false;
         if (pair && q[0] === "r" && q[3] === t && docs[k].mn === "pair70" && s2 === s && l2 === len) { partners++; return false; }
         return true;
     });
@@ -1236,13 +1252,13 @@ function busyFor(docs, ds, hr, t, rules) { return busyAt(docs, ds, hr, 1, t, rul
 const menuCard = (ic, title, sub, fn) => h("button", { onClick: fn, className: "rn-row", style: { display: "flex", alignItems: "center", gap: 16, padding: "24px 20px", textAlign: "left", border: "1px solid var(--rn-border)", cursor: "pointer" } },
     h("span", { className: "rn-avatar", style: { width: 44, height: 44, fontSize: 20 } }, ic),
     h("span", null, h("span", { style: { display: "block", fontSize: 16, marginBottom: 2 } }, title), h("span", { className: "rn-muted", style: { display: "block", fontSize: 14 } }, sub)));
-function TicketView({ member, trainers, onBack, onChange, onTrial, onPerm }) {
+function TicketView({ member, trainers, onBack, onChange, onTrial, onRental, onPerm }) {
     const [n, setN] = useState(8), [note, setNote] = useState(""), [to, setTo] = useState("");
-    const allM = Object.keys(MENUS), menusOn = member.menus && member.menus.length ? member.menus : allM;
+    const PM = ["p50", "pair70"], allM = GYM.id === "rian" ? Object.keys(MENUS) : PM, menusOn = member.menus && member.menus.length ? member.menus : PM;
     const [others, setOthers] = useState({});
     useEffect(() => { GYMS.filter((g) => g.id !== GYM.id).forEach(async (g) => { try { const r = await storage.get("rian:trainers", g.id); setOthers((o) => ({ ...o, [g.id]: r ? JSON.parse(r.value) : [] })); } catch (e) { } }); }, []);
     const perm = (on, label, fn, key) => h("button", { key, onClick: fn, style: { padding: "10px 14px", borderRadius: 8, border: on ? "1px solid #2f54eb" : "1px solid var(--rn-border)", background: on ? "#2f54eb" : "var(--rn-card)", color: on ? "#fff" : "var(--rn-text)", font: "inherit", fontSize: 14, cursor: "pointer" } }, label);
-    const toggleMenu = (k) => { const nx = menusOn.includes(k) ? menusOn.filter((x) => x !== k) : [...menusOn, k]; if (!nx.length) return; onPerm({ menus: nx.length === allM.length ? null : nx }); };
+    const toggleMenu = (k) => { const nx = menusOn.includes(k) ? menusOn.filter((x) => x !== k) : [...menusOn, k]; if (!nx.length) return; onPerm({ menus: nx.length === PM.length && PM.every((k) => nx.includes(k)) ? null : nx }); };
     const toggleTr = (gid, list, on, id) => { const nx = on.includes(id) ? on.filter((x) => x !== id) : [...on, id]; onPerm({ okTr: { ...(member.okTr || {}), [gid]: list.every((x) => nx.includes(x.id)) ? null : nx } }); };
     const cur = member.tickets;
     const [logs, setLogs] = useState(null);
@@ -1264,6 +1280,11 @@ function TicketView({ member, trainers, onBack, onChange, onTrial, onPerm }) {
             h("span", { className: "rn-muted", style: { flex: 1 } }, "体験チケット"), h("b", null, (member.trial || 0) + "枚"),
             h("button", { className: "rn-btn-outline", style: { width: "auto", padding: "8px 14px" }, onClick: () => onTrial((member.trial || 0) + 1, "付与") }, "体験チケットを付与"),
             (member.trial || 0) > 0 && h("button", { className: "rn-btn-outline", style: { width: "auto", padding: "8px 14px" }, onClick: () => onTrial((member.trial || 0) - 1, "取り消し") }, "取り消す")),
+        GYM.id === "rian" && h("div", { className: "rn-row", style: { padding: "12px 16px", marginTop: 8 } },
+            h("div", { style: { display: "flex", alignItems: "center", gap: 10 } }, h("span", { className: "rn-muted", style: { flex: 1 } }, "レンタルチケット(レンタルジム用)"), h("b", null, (member.rental || 0) + "枚")),
+            h("div", { style: { display: "flex", gap: 8, flexWrap: "wrap", marginTop: 10 } },
+                [["都度利用", 1], ["4回券", 4], ["8回券", 8], ["16回券", 16]].map(([l, v]) => h("button", { key: l, className: "rn-btn-outline", style: { width: "auto", padding: "8px 12px" }, onClick: () => onRental((member.rental || 0) + v, `付与:${l}(${v}枚)`) }, `${l} +${v}`)),
+                (member.rental || 0) > 0 && h("button", { className: "rn-btn-outline", style: { width: "auto", padding: "8px 12px" }, onClick: () => onRental((member.rental || 0) - 1, "調整(−1)") }, "−1枚"))),
         h("h2", { className: "rv-h" }, "チケットを付与する"),
         h("div", { style: { display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 10 } }, [1, 4, 8, 16, 24].map(chip)),
         h("input", { type: "number", min: 1, value: n, onChange: (e) => setN(Math.max(0, +e.target.value || 0)), className: "rn-field-input" }),
