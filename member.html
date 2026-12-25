@@ -475,11 +475,12 @@ const resPut = async (id, obj, onlyNew, gid) => (await resPutMany([{ key: id, ob
 const resDel = (id, gid) => resDelMany([id], gid);
 // その枠が、そのトレーナーに対して埋まっているか(誰の予約かは、ここでは分からない)
 let FIXED = []; // 固定ブロック(毎週くり返す)。管理アプリが読み込んだ内容を入れる
-function busyAt(docs, ds, s, len, t, rules, pair) {
+function busyAt(docs, ds, s, len, t, rules, pair, anyTime) {
     const wd = new Date(ds + "T00:00:00").getDay();
     if (`d_${ds}` in docs) return true;
-    const rent = t === "rental"; // レンタルジム(貸切)。月〜金の9:00〜19:00、90分の枠が全部この中に入ること
-    if (rent ? (wd < 1 || wd > 5 || s < 9 || s + len > 19) : (wd === 0 || s < 9 || s + len > 24)) return true;
+    const rent = t === "rental"; // レンタルジム(貸切)。月〜金。ご利用(60分)が19:00までに終わればよく、片付け(30分)は19:30まで食い込んでよい
+    // anyTime: トレーナーがレンタルを営業時間外(土日など)に入れる場合。パーソナルなどと重ならなければ入れられる
+    if (rent ? (anyTime ? (s < 9 || s + len > 24) : (wd < 1 || wd > 5 || s < 9 || s + len - 0.5 > 19)) : (wd === 0 || s < 9 || s + len > 24)) return true;
     if (!rent && t !== "*" && (rules || FIXED).some((r) => r.t === t && r.days.includes(wd) && s < r.to && s + len > r.from)) return true;
     let partners = 0;
     const clashes = Object.keys(docs).some((k) => {
@@ -535,7 +536,7 @@ function ReserveView({ id, member, trainersBy, docsBy, fixedBy, reload }) {
     const tnm = rent ? "レンタル" : ((trainers.find((x) => x.id === tid) || {}).name || "");
     const days7 = [0, 1, 2, 3, 4, 5, 6].map((i) => { const d = new Date(ws); d.setDate(ws.getDate() + i); return d; });
     const hrsAll = Array.from({ length: 30 }, (_, i) => 9 + i / 2);
-    const rows = rent ? hrsAll.filter((x) => x < 19) : hrsAll;
+    const rows = rent ? hrsAll.filter((x) => x <= 18) : hrsAll;
     const weekOf = (d) => { const x = new Date(d); x.setHours(0, 0, 0, 0); x.setDate(x.getDate() - x.getDay()); return x; };
     const moveW = (n) => { const d = new Date(ws); d.setDate(d.getDate() + 7 * n); const lo = weekOf(new Date()); if (d < lo || (d - lo) / 864e5 >= 28) return; setWs(d); };
     const canCancel = (r) => now <= deadlineOf(r.d);
@@ -579,9 +580,9 @@ function ReserveView({ id, member, trainersBy, docsBy, fixedBy, reload }) {
     const cell = (d, i, hr) => {
         const ds = ymd(d), off = i === 0 || (rent && i === 6) || `d_${ds}` in docs;
         const base = { boxSizing: "border-box", height: 28, width: "100%", display: "block", border: "none", borderTop: hr % 1 ? "none" : "1px dotted var(--rn-border)", background: off ? "rgba(128,128,128,.14)" : "transparent", padding: 0, font: "inherit", fontSize: 13, textAlign: "center", lineHeight: "27px" };
-        if (off) return h("div", { key: hr, style: base });
         const mineHere = upcoming.find((r) => r.d === ds && hr >= r.hr && hr < r.hr + lenOf(r));
         if (mineHere) return h("div", { key: hr, style: { ...base, background: "rgba(47,84,235,.15)", color: "#2f54eb", fontSize: 10, fontWeight: 700 } }, hr === mineHere.hr ? "予約中" : "");
+        if (off) return rent && (i === 0 || i === 6) ? h("button", { key: hr, onClick: () => alert("レンタルの営業時間外です。\nご利用できる場合もありますので、トレーナーへ直接ご相談ください。"), style: { ...base, cursor: "pointer" } }) : h("div", { key: hr, style: base });
         const ok = now <= deadlineOf(ds) && slotDate(ds, hr) > now && !busyAt(docs, ds, hr, LEN, tt, fixedBy[g] || [], menu === "pair70") && !upcoming.some((r) => r.d === ds && hr < r.hr + lenOf(r) && r.hr < hr + LEN);
         return ok ? h("button", { key: hr, disabled: busy, onClick: () => pick(ds, hr), style: { ...base, color: "#2f54eb", cursor: "pointer" } }, "○") : h("div", { key: hr, style: { ...base, color: "var(--rn-faint)" } }, "×");
     };
@@ -600,7 +601,7 @@ function ReserveView({ id, member, trainersBy, docsBy, fixedBy, reload }) {
             h("div", { style: { marginBottom: 12 } }, lb("メニュー"), h("div", { style: { display: "flex", gap: 8, flexWrap: "wrap" } }, menusG.map((k) => pill(menu === k, MENUS[k], () => setMenu(k), k)))),
             h("div", { style: { marginBottom: 12 } }, lb("備考(トレーナーへ伝えたいこと)"), h("div", { style: { display: "flex", gap: 8 } }, pill(!hasNote, "なし", () => setHasNote(false), "n0"), pill(hasNote, "あり", () => setHasNote(true), "n1")),
                 hasNote && h("textarea", { value: note, onChange: (e) => setNote(e.target.value), maxLength: 200, rows: 3, placeholder: "例:肩に違和感があります", className: "rn-field-input", style: { marginTop: 10, width: "100%", boxSizing: "border-box", fontFamily: "inherit" } })),
-            h("p", { className: "rn-faint", style: { fontSize: 12, margin: "-4px 0 12px", lineHeight: 1.7 } }, rent ? "レンタルは、60分のご利用で、片付けの時間を含めた90分の枠を確保します。月曜〜金曜の9:00〜19:00が対象です。" : "開始時間は30分きざみで選べます。パーソナルは60分、ペアトレーニングは90分の枠を確保します。"),
+            h("p", { className: "rn-faint", style: { fontSize: 12, margin: "-4px 0 12px", lineHeight: 1.7 } }, rent ? "レンタルは、月曜〜金曜の9:00〜19:00のご利用が対象です(最終の開始は18:00)。60分のご利用のあとの片付けを含めて、90分の枠を確保します。" : "開始時間は30分きざみで選べます。パーソナルは60分、ペアトレーニングは90分の枠を確保します。"),
             lb("日にち・時間(○をタップして予約)"),
             h("div", { style: { display: "flex", alignItems: "center", gap: 6, marginBottom: 8 } },
                 sm("‹", () => moveW(-1)), sm("今日", () => setWs(weekOf(new Date()))), sm("›", () => moveW(1)),
