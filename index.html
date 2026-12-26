@@ -646,7 +646,7 @@ function App() {
     const [trainers, setTrainers] = useState([DEF_T]);
     const [bulk, setBulk] = useState(false);
     const [mails, setMails] = useState({});
-    const [fixed, setFixed] = useState([]), [showFixed, setShowFixed] = useState(false);
+    const [fixed, setFixed] = useState([]), [showFixed, setShowFixed] = useState(false), [fixEdit, setFixEdit] = useState(null), [fixDay, setFixDay] = useState(null);
     FIXED = fixed;
     useEffect(() => { (async () => { try { const r = await storage.get("rian:fixedBlocks"); if (r) setFixed(JSON.parse(r.value)); } catch (e) { } })(); }, []);
     const saveFixed = (n) => { setFixed(n); storage.set("rian:fixedBlocks", JSON.stringify(n)).catch(() => setSaveError(true)); };
@@ -671,12 +671,13 @@ function App() {
         saveError && React.createElement("div", { className: "rn-error-banner" }, "\u4FDD\u5B58\u306B\u5931\u6557\u3057\u307E\u3057\u305F\u3002\u30D6\u30E9\u30A6\u30B6\u306E\u8A2D\u5B9A\u3092\u3054\u78BA\u8A8D\u306E\u3046\u3048\u3001\u3082\u3046\u4E00\u5EA6\u304A\u8A66\u3057\u304F\u3060\u3055\u3044\u3002"),
         !selectedMember && ["home", "cal", "members"].includes(appView) && h(GymBar, { onSettings: appView === "members" ? null : () => setShowTr(true) }),
         !selectedMember && appView === "home" && h("div", { style: { maxWidth: 640, margin: "0 auto" }, className: "rn-pad" }, h(HomeView, { list: resList, onOpen: setSheet })),
-        !selectedMember && appView === "cal" && h("div", { style: { maxWidth: 760, margin: "0 auto", padding: "16px 8px 100px" } }, h(CalView, { docs, list: resList, trainers, fixed, onFixed: () => setShowFixed(true), onOpen: setSheet, onSlot, onUnblock, onRange: extendWin, onBulk: () => setBulk(true), onTrainers: () => setShowTr(true) })),
+        !selectedMember && appView === "cal" && h("div", { style: { maxWidth: 760, margin: "0 auto", padding: "16px 8px 100px" } }, h(CalView, { docs, list: resList, trainers, fixed, onFixed: () => setShowFixed(true), onFixedDay: (id, d) => setFixDay({ id, ds: d }), onOpen: setSheet, onSlot, onUnblock, onRange: extendWin, onBulk: () => setBulk(true), onTrainers: () => setShowTr(true) })),
         !selectedMember && ["home", "cal", "members"].includes(appView) && h(BottomNav, { view: appView, setView: setAppView }),
         sheet && h(ResvSheet, { r: sheet, member: memberOf(sheet.m), onClose: () => setSheet(null), onRecord: (kind) => goRecord(sheet, kind), onStatus: (st) => changeStatus(sheet, st), onCancel: () => cancelResv(sheet), onRefund: () => refund(sheet), onPartner: sheet.mn === "pair70" && pairN(sheet) < 2 ? () => { setSheet(null); setCreate({ date: sheet.d, h: sheet.h, pair: true, t: sheet.t }); } : null, onTickets: (n) => setTickets(sheet.m, n) }),
         create && h(CreateSheet, { date: create.date, hour: create.h, pair: create.pair, trainerId: create.t, members, trainers, onClose: () => setCreate(null), onSave: createResv }),
         bulk && h(BulkSheet, { docs, members, trainers, onClose: () => setBulk(false), onSave: bulkBlock }),
-        showFixed && h(FixedSheet, { trainers, rules: fixed, onClose: () => setShowFixed(false), onSave: saveFixed }),
+        showFixed && h(FixedSheet, { trainers, rules: fixed, editRuleId: fixEdit, onClose: () => { setShowFixed(false); setFixEdit(null); }, onSave: saveFixed }),
+        fixDay && fixed.find((r) => r.id === fixDay.id) && h(FixedDaySheet, { rule: fixed.find((r) => r.id === fixDay.id), date: fixDay.ds, trainers, onClose: () => setFixDay(null), onSave: (nr) => { saveFixed(fixed.map((r) => (r.id === nr.id ? nr : r))); setFixDay(null); }, onEditRule: () => { setFixEdit(fixDay.id); setFixDay(null); setShowFixed(true); } }),
         showTr && h(TrainerSheet, { trainers, mails, onMail: saveMail, onClose: () => setShowTr(false), onSave: saveTrainers }),
         !selectedMember && appView === "members" && (React.createElement("div", { style: { maxWidth: 640, margin: "0 auto" }, className: "rn-pad" },
             React.createElement("div", { style: { display: "flex", justifyContent: "flex-end", marginBottom: 8 } },
@@ -957,7 +958,7 @@ function HomeView({ list, onOpen }) {
 }
 const DEF_T = GYM.id === "rian" ? { id: "t1", name: "吉永", color: "#16a34a" } : { id: "t1", name: "トレーナー", color: "#2563eb" };
 const PAL = ["#2563eb", "#9333ea", "#16a34a", "#ea580c", "#dc2626", "#0d9488", "#db2777", "#ca8a04"];
-function CalView({ docs, list, trainers, fixed, onFixed, onOpen, onSlot, onUnblock, onBulk, onTrainers, onRange }) {
+function CalView({ docs, list, trainers, fixed, onFixed, onFixedDay, onOpen, onSlot, onUnblock, onBulk, onTrainers, onRange }) {
     const [ws, setWs] = useState(() => { const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - d.getDay()); return d; });
     const RH = 54, today = ymd(new Date());
     const col = (id) => (trainers.find((x) => x.id === id) || trainers[0]).color;
@@ -985,7 +986,7 @@ function CalView({ docs, list, trainers, fixed, onFixed, onOpen, onSlot, onUnblo
             arr.forEach((x) => { if (cur && Math.abs(x.hr - cur.e) < 0.01) { cur.e = x.e; cur.keys.push(x.k); } else { cur = { kind: "b", s: x.hr, e: x.e, keys: [x.k], tk: x.tk, c: x.v.c, ti: x.v.ti }; bands.push(cur); } });
         });
         const wdOf = new Date(ds + "T00:00:00").getDay();
-        fixed.forEach((r) => { if (r.days.includes(wdOf)) bands.push({ kind: "b", s: r.from, e: Math.min(r.to, 24), keys: [], tk: r.t, c: "#bdbdbd", ti: r.title || "固定ブロック", fixed: r.id }); });
+        fixed.forEach((r) => { if (!r.days.includes(wdOf)) return; const e = r.ex && ds in r.ex ? r.ex[ds] : undefined; if (e === null) return; bands.push({ kind: "b", s: e ? e.from : r.from, e: Math.min(e ? e.to : r.to, 24), keys: [], tk: r.t, c: "#bdbdbd", ti: (r.title || "固定ブロック") + (e ? "(変更)" : ""), fixed: r.id }); });
         const lane = [], items = [...rs, ...bands.filter((b) => b.tk !== "store")].sort((a, b) => a.s - b.s || a.e - b.e);
         items.forEach((it) => { let i = 0; while (lane[i] !== undefined && lane[i] > it.s) i++; lane[i] = it.e; it.lane = i; });
         return { items, store: bands.filter((b) => b.tk === "store"), n: Math.max(1, lane.length) };
@@ -994,7 +995,7 @@ function CalView({ docs, list, trainers, fixed, onFixed, onOpen, onSlot, onUnblo
         const pos = { position: "absolute", top: (it.s - 9) * RH + 1, height: (it.e - it.s) * RH - 2, left: `${lane * 100 / n}%`, width: `${100 / n}%`, boxSizing: "border-box", overflow: "hidden", borderRadius: 4, padding: "3px 2px", font: "inherit", fontSize: 10, lineHeight: 1.25, textAlign: "left", cursor: "pointer" };
         if (it.kind === "r") return h("button", { key: it.k, onClick: () => onOpen({ k: it.k, d: ds, h: it.s, m: it.m, n: it.n, t: it.t, st: it.st, cut: it.cut, ctr: it.ctr, mn: it.mn, nt: it.nt, ln: it.ln }), style: { ...pos, background: it.tk === "rental" ? "#8a7f72" : col(it.t || it.tk), color: "#fff", fontWeight: 700, border: "1px solid rgba(255,255,255,.5)", opacity: stOf(it) === "booked" ? 1 : 0.55 } }, (stOf(it) === "done" ? "✓" : stOf(it) === "noshow" ? "✕" : "") + (it.mn === "rental60" ? "レンタル " : "") + (it.n || "会員") + (it.mn === "pair70" ? "(ペア)" : ""));
         const c = it.c || "#bdbdbd", bc = it.tk === "store" ? "#666" : col(it.tk);
-        return h("button", { key: it.fixed ? "f" + it.fixed + ds : it.keys[0], onClick: () => (it.fixed ? onFixed() : onUnblock(it.keys)), style: { ...pos, background: `repeating-linear-gradient(45deg,${c},${c} 5px,${c}bb 5px,${c}bb 10px)`, border: `2px solid ${bc}`, color: "#222" } }, it.ti || "ブロック");
+        return h("button", { key: it.fixed ? "f" + it.fixed + ds : it.keys[0], onClick: () => (it.fixed ? onFixedDay(it.fixed, ds) : onUnblock(it.keys)), style: { ...pos, background: `repeating-linear-gradient(45deg,${c},${c} 5px,${c}bb 5px,${c}bb 10px)`, border: `2px solid ${bc}`, color: "#222" } }, it.ti || "ブロック");
     };
     return h("div", null,
         h("div", { style: { display: "flex", alignItems: "center", gap: 6, marginBottom: 10, flexWrap: "wrap" } },
@@ -1185,8 +1186,12 @@ function ResvSheet({ r, member, onClose, onRecord, onStatus, onCancel, onTickets
             ...(st === "booked" ? [btn(rent ? "利用済みにする" : "受講済みにする", () => onStatus("done"), "rn-btn-primary"), btn("当日キャンセルにする", () => onStatus("noshow"))] : [...(st === "noshow" && (r.cut || 0) > 0 ? [btn("チケットを返却する(やむを得ない事情)", onRefund)] : []), btn("予約中に戻す", () => onStatus("booked"))]),
             st === "booked" && h("button", { className: "rv-link", onClick: onCancel }, "この予約を取り消す")));
 }
-function FixedSheet({ trainers, rules, onClose, onSave }) {
-    const [t, setT] = useState(trainers[0].id), [days, setDays] = useState([1, 2, 3, 4, 5]), [from, setFrom] = useState(9), [to, setTo] = useState(19), [title, setTitle] = useState("固定ブロック");
+function FixedSheet({ trainers, rules, editRuleId, onClose, onSave }) {
+    const init = rules.find((x) => x.id === editRuleId);
+    const [editId, setEditId] = useState(init ? init.id : null);
+    const [t, setT] = useState(init ? init.t : trainers[0].id), [days, setDays] = useState(init ? init.days : [1, 2, 3, 4, 5]), [from, setFrom] = useState(init ? init.from : 9), [to, setTo] = useState(init ? init.to : 19), [title, setTitle] = useState(init ? init.title || "固定ブロック" : "固定ブロック");
+    const pick = (r) => { setEditId(r.id); setT(r.t); setDays(r.days); setFrom(r.from); setTo(r.to); setTitle(r.title || "固定ブロック"); };
+    const reset = () => { setEditId(null); setT(trainers[0].id); setDays([1, 2, 3, 4, 5]); setFrom(9); setTo(19); setTitle("固定ブロック"); };
     const WN = "日月火水木金土";
     const opts = (a, b) => { const o = []; for (let v = a; v <= b; v += 0.5) o.push(h("option", { key: v, value: v }, fmtH(v))); return o; };
     const tr = (id) => trainers.find((x) => x.id === id) || {};
@@ -1194,19 +1199,21 @@ function FixedSheet({ trainers, rules, onClose, onSave }) {
     const add = () => {
         if (!days.length) return alert("曜日を選んでください。");
         if (to <= from) return alert("終わりの時間は、はじめの時間より後にしてください。");
-        onSave([...rules, { id: uid(), t, days, from, to, title: title.trim() || "固定ブロック" }]);
+        const nm = title.trim() || "固定ブロック";
+        if (editId) { onSave(rules.map((x) => (x.id === editId ? { ...x, t, days, from, to, title: nm } : x))); reset(); }
+        else onSave([...rules, { id: uid(), t, days, from, to, title: nm }]);
     };
     return h("div", { className: "rn-modal-backdrop", style: { alignItems: "flex-end" }, onClick: onClose },
         h("div", { className: "rn-modal-panel", style: { borderRadius: "4px 4px 0 0", maxHeight: "94vh", overflowY: "auto" }, onClick: (e) => e.stopPropagation() },
             h("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 } },
                 h("h2", { className: "rn-serif", style: { fontSize: 18 } }, "固定ブロック"),
                 h("button", { onClick: onClose, className: "rn-icon-btn-lg" }, h(Icon, { size: 24 }, "✕"))),
-            h("p", { className: "rn-faint", style: { fontSize: 12, lineHeight: 1.7, margin: "0 0 12px" } }, "毎週くり返す時間を、トレーナーごとに登録します。ずっと有効で、会員さんの予約画面でも「×」になります。解除するまで、毎回ブロックを作る必要はありません。"),
-            rules.length ? rules.map((r) => h("div", { key: r.id, className: "rn-row", style: { display: "flex", alignItems: "center", gap: 10, padding: "12px 14px", marginBottom: 8, fontSize: 14 } },
+            h("p", { className: "rn-faint", style: { fontSize: 12, lineHeight: 1.7, margin: "0 0 12px" } }, "毎週くり返す時間を、トレーナーごとに登録します。ずっと有効で、会員さんの予約画面でも「×」になります。解除するまで、毎回ブロックを作る必要はありません。下の一覧をタップすると、その固定ブロックを編集できます。カレンダーの帯をタップすると、その日だけ消したり、時間を変えたりできます。"),
+            rules.length ? rules.map((r) => h("div", { key: r.id, className: "rn-row", onClick: () => pick(r), style: { display: "flex", alignItems: "center", gap: 10, padding: "12px 14px", marginBottom: 8, fontSize: 14, cursor: "pointer", outline: editId === r.id ? "2px solid #2f54eb" : "none" } },
                 h("i", { style: { width: 14, height: 14, borderRadius: 4, background: tr(r.t).color || "#999", flexShrink: 0 } }),
                 h("span", { style: { flex: 1 } }, `${tr(r.t).name || ""}:${r.days.map((d) => WN[d]).join("")} ${fmtH(r.from)}〜${fmtH(r.to)}`, h("span", { className: "rn-muted", style: { fontSize: 12, marginLeft: 6 } }, r.title)),
-                h("button", { className: "rn-icon-btn danger", onClick: () => { if (confirm("この固定ブロックを削除しますか?")) onSave(rules.filter((x) => x.id !== r.id)); } }, "🗑"))) : h("p", { className: "rn-faint", style: { fontWeight: 300 } }, "まだ登録がありません。"),
-            h("h3", { className: "rn-serif", style: { fontSize: 15, margin: "22px 0 0" } }, "追加する"),
+                h("button", { className: "rn-icon-btn danger", onClick: (e) => { e.stopPropagation(); if (confirm("この固定ブロックを削除しますか?")) { onSave(rules.filter((x) => x.id !== r.id)); if (editId === r.id) reset(); } } }, "🗑"))) : h("p", { className: "rn-faint", style: { fontWeight: 300 } }, "まだ登録がありません。"),
+            h("h3", { className: "rn-serif", style: { fontSize: 15, margin: "22px 0 0" } }, editId ? "この固定ブロックを編集" : "追加する"),
             lab("トレーナー"), h("select", { className: "rn-select", value: t, onChange: (e) => setT(e.target.value) }, trainers.map((x) => h("option", { key: x.id, value: x.id }, x.name))),
             lab("曜日"),
             h("div", { style: { display: "flex", gap: 6, flexWrap: "wrap" } }, [1, 2, 3, 4, 5, 6].map((n) => { const on = days.includes(n); return h("button", { key: n, onClick: () => setDays(on ? days.filter((y) => y !== n) : [...days, n]), style: { width: 42, height: 42, borderRadius: 8, border: on ? "1px solid #2f54eb" : "1px solid var(--rn-border)", background: on ? "#2f54eb" : "var(--rn-card)", color: on ? "#fff" : "var(--rn-text)", font: "inherit", cursor: "pointer" } }, WN[n]); }),
@@ -1215,7 +1222,33 @@ function FixedSheet({ trainers, rules, onClose, onSave }) {
                 h("div", null, lab("はじめの時間"), h("select", { className: "rn-select", value: from, onChange: (e) => setFrom(+e.target.value) }, opts(9, 23.5))),
                 h("div", null, lab("終わりの時間"), h("select", { className: "rn-select", value: to, onChange: (e) => setTo(+e.target.value) }, opts(9.5, 24)))),
             lab("タイトル"), h("input", { value: title, onChange: (e) => setTitle(e.target.value), className: "rn-field-input" }),
-            h("button", { className: "rn-btn-primary", style: { marginTop: 20 }, onClick: add }, "固定ブロックを追加")));
+            h("button", { className: "rn-btn-primary", style: { marginTop: 20 }, onClick: add }, editId ? "更新する" : "固定ブロックを追加"),
+            editId && h("button", { className: "rn-btn-outline", style: { marginTop: 10 }, onClick: reset }, "編集をやめる")));
+}
+function FixedDaySheet({ rule, date, trainers, onClose, onSave, onEditRule }) {
+    const e = rule.ex && date in rule.ex ? rule.ex[date] : undefined;
+    const cur = e || { from: rule.from, to: rule.to };
+    const [open, setOpen] = useState(false), [from, setFrom] = useState(cur.from), [to, setTo] = useState(cur.to);
+    const tr = trainers.find((x) => x.id === rule.t) || {}, WN = "日月火水木金土";
+    const opts = (a, b) => { const o = []; for (let v = a; v <= b; v += 0.5) o.push(h("option", { key: v, value: v }, fmtH(v))); return o; };
+    const upd = (val) => { const ex = { ...(rule.ex || {}) }; if (val === undefined) delete ex[date]; else ex[date] = val; onSave({ ...rule, ex }); };
+    const btn = (label, fn, cls) => h("button", { className: cls || "rn-btn-outline", style: { marginTop: 10 }, onClick: fn }, label);
+    return h("div", { className: "rn-modal-backdrop", style: { alignItems: "flex-end" }, onClick: onClose },
+        h("div", { className: "rn-modal-panel", style: { borderRadius: "4px 4px 0 0", maxHeight: "94vh", overflowY: "auto" }, onClick: (ev) => ev.stopPropagation() },
+            h("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 } },
+                h("h2", { className: "rn-serif", style: { fontSize: 18 } }, formatDateJP(date) + " の固定ブロック"),
+                h("button", { onClick: onClose, className: "rn-icon-btn-lg" }, h(Icon, { size: 24 }, "✕"))),
+            h("p", { className: "rn-soft", style: { margin: "0 0 4px" } }, `${tr.name || ""}:${fmtH(cur.from)}〜${fmtH(cur.to)}`, h("span", { className: "rn-muted", style: { fontSize: 12, marginLeft: 6 } }, rule.title)),
+            h("p", { className: "rn-faint", style: { fontSize: 12, margin: "0 0 8px" } }, `毎週 ${rule.days.map((d) => WN[d]).join("")} ${fmtH(rule.from)}〜${fmtH(rule.to)}` + (e ? "(この日だけ変更中)" : "")),
+            btn("この日だけ消す", () => upd(null)),
+            btn("この日だけ時間を変える", () => setOpen(!open)),
+            open && h("div", null,
+                h("div", { style: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12, marginTop: 12 } },
+                    h("div", null, h("label", { className: "rn-muted", style: { fontSize: 12, display: "block", marginBottom: 6 } }, "はじめの時間"), h("select", { className: "rn-select", value: from, onChange: (ev) => setFrom(+ev.target.value) }, opts(9, 23.5))),
+                    h("div", null, h("label", { className: "rn-muted", style: { fontSize: 12, display: "block", marginBottom: 6 } }, "終わりの時間"), h("select", { className: "rn-select", value: to, onChange: (ev) => setTo(+ev.target.value) }, opts(9.5, 24)))),
+                btn("この日だけの時間を保存", () => { if (to <= from) return alert("終わりの時間は、はじめの時間より後にしてください。"); upd({ from, to }); }, "rn-btn-primary")),
+            e !== undefined && btn("この日だけの変更を元に戻す", () => upd(undefined)),
+            btn("毎週の設定を編集する", onEditRule)));
 }
 function GymBar({ onSettings }) {
     return h("div", { style: { maxWidth: 760, margin: "0 auto", padding: "12px 16px 0", display: "flex", justifyContent: "flex-end", alignItems: "center", gap: 8 } },
@@ -1234,7 +1267,7 @@ function busyAt(docs, ds, s, len, t, rules, pair, anyTime) {
     const rent = t === "rental"; // レンタルジム(貸切)。月〜金。ご利用(60分)が19:00までに終わればよく、片付け(30分)は19:30まで食い込んでよい
     // anyTime: トレーナーがレンタルを営業時間外(土日など)に入れる場合。パーソナルなどと重ならなければ入れられる
     if (rent ? (anyTime ? (s < 9 || s + len > 24) : (wd < 1 || wd > 5 || s < 9 || s + len - 0.5 > 19)) : (wd === 0 || s < 9 || s + len > 24)) return true;
-    if (!rent && t !== "*" && (rules || FIXED).some((r) => r.t === t && r.days.includes(wd) && s < r.to && s + len > r.from)) return true;
+    if (!rent && t !== "*" && (rules || FIXED).some((r) => { if (r.t !== t || !r.days.includes(wd)) return false; const e = r.ex && ds in r.ex ? r.ex[ds] : undefined; if (e === null) return false; const fr = e ? e.from : r.from, to2 = e ? e.to : r.to; return s < to2 && s + len > fr; })) return true;
     let partners = 0;
     const clashes = Object.keys(docs).some((k) => {
         const q = k.split("_");
